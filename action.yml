@@ -1,5 +1,5 @@
 name: mcp-sql-probe
-description: Check how an MCP server with a SQL query tool reports errors, enforces read-only mode and limits results.
+description: Check how an MCP server's SQL tool reports errors, enforces read-only mode, limits results and guards the host.
 branding:
   icon: check-circle
   color: blue
@@ -12,7 +12,7 @@ inputs:
     description: Command that starts the server over stdio. Use this or url.
     required: false
   suite:
-    description: "Comma-separated list from: errors, readonly, limits."
+    description: "Comma-separated list from: errors, readonly, limits, host."
     default: errors
   dialect:
     description: "One of: postgres, mysql, sqlite, duckdb."
@@ -24,7 +24,7 @@ inputs:
     description: Name of the tool parameter that takes the SQL.
     required: false
   own-database:
-    description: Set to "true" to allow the readonly and limits suites. They try to create tables and run heavy queries.
+    description: Set to "true" to allow the readonly, limits and host suites. They try to create tables, run heavy queries and touch the database host.
     default: "false"
 
 runs:
