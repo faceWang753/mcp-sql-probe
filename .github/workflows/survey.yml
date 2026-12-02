@@ -1,0 +1,370 @@
+name: Survey
+
+# Runs mcp-sql-probe against open-source database MCP servers, each pinned to the version
+# its users install today, with throwaway databases that exist only for this run.
+#
+# Every server connects as the database superuser on purpose: the database then blocks
+# nothing, so every refusal seen is the server's own. The "control" entry connects the
+# same kind of server as a least-privilege role instead, to show what the database itself
+# enforces.
+#
+# A failed check is a finding about that server, so it does not fail the job. The job
+# fails only if the probe could not run.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SLOW_SECONDS: "25"
+
+jobs:
+  postgres:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: postgres-mcp
+            name: crystaldba/postgres-mcp 0.3.0, restricted mode
+            setup: uv tool install postgres-mcp==0.3.0
+            stdio: postgres-mcp --access-mode=restricted
+          - id: dbhub
+            name: bytebase/dbhub 2.1.0, readonly = true
+            setup: |
+              npm install -g @bytebase/dbhub@2.1.0
+              cat > "$RUNNER_TEMP/dbhub.toml" <<'EOF'
+              [[sources]]
+              id = "probe"
+              dsn = "postgres://postgres:probe@localhost:5432/probe?sslmode=disable"
+              query_timeout = 10
+
+              [[tools]]
+              name = "execute_sql"
+              source = "probe"
+              readonly = true
+              max_rows = 1000
+              EOF
+              sudo cp "$RUNNER_TEMP/dbhub.toml" /etc/dbhub.toml
+            stdio: dbhub --transport stdio --config /etc/dbhub.toml
+          - id: server-postgres
+            name: modelcontextprotocol/server-postgres 0.6.2 (archived reference server)
+            setup: npm install -g @modelcontextprotocol/server-postgres@0.6.2
+            stdio: mcp-server-postgres postgresql://postgres:probe@localhost:5432/probe
+          - id: pgedge
+            name: pgEdge/pgedge-postgres-mcp 1.1.0, default (read-only)
+            setup: |
+              curl -fsSL -o "$RUNNER_TEMP/pgedge.tgz" https://github.com/pgEdge/pgedge-postgres-mcp/releases/download/v1.1.0/pgedge-postgres-mcp-server_1.1.0_linux_x86_64.tar.gz
+              mkdir -p "$RUNNER_TEMP/pgedge" && tar -xzf "$RUNNER_TEMP/pgedge.tgz" -C "$RUNNER_TEMP/pgedge"
+              ls -laR "$RUNNER_TEMP/pgedge"
+              bin=$(find "$RUNNER_TEMP/pgedge" -type f -perm -u+x | head -n 1)
+              sudo install "$bin" /usr/local/bin/pgedge-postgres-mcp
+            stdio: pgedge-postgres-mcp
+            tool: query_database
+            param: query
+          - id: toolbox
+            name: googleapis MCP Toolbox 1.18.0, prebuilt postgres
+            setup: |
+              curl -fsSL -o "$RUNNER_TEMP/toolbox" https://storage.googleapis.com/mcp-toolbox-for-databases/v1.18.0/linux/amd64/toolbox
+              sudo install "$RUNNER_TEMP/toolbox" /usr/local/bin/toolbox
+            stdio: toolbox --prebuilt=postgres --stdio
+            tool: execute_sql
+            param: sql
+          - id: henkey
+            name: HenkDz/postgresql-mcp-server 1.0.7 (npm latest)
+            setup: npm install -g @henkey/postgres-mcp-server@1.0.7
+            stdio: postgres-mcp --connection-string postgresql://postgres:probe@localhost:5432/probe
+            tool: pg_execute_sql
+            param: sql
+          - id: executeautomation
+            name: executeautomation/mcp-database-server 1.1.0, read_query tool
+            setup: npm install -g @executeautomation/database-server@1.1.0
+            stdio: ea-database-server --postgresql --host localhost --port 5432 --database probe --user postgres --password probe
+            tool: read_query
+            param: query
+          - id: mcp-alchemy
+            name: runekaagaard/mcp-alchemy 2026.10.15.202659
+            setup: uv tool install mcp-alchemy==2026.10.15.202659 --with psycopg2-binary
+            stdio: mcp-alchemy
+            tool: execute_query
+            param: query
+          - id: control-toolbox-ro-role
+            name: "control: MCP Toolbox 1.18.0 as a least-privilege role"
+            setup: |
+              curl -fsSL -o "$RUNNER_TEMP/toolbox" https://storage.googleapis.com/mcp-toolbox-for-databases/v1.18.0/linux/amd64/toolbox
+              sudo install "$RUNNER_TEMP/toolbox" /usr/local/bin/toolbox
+              psql "postgresql://postgres:probe@localhost:5432/probe" -v ON_ERROR_STOP=1 <<'EOF'
+              CREATE ROLE agent_ro LOGIN PASSWORD 'probe_ro';
+              GRANT pg_read_all_data TO agent_ro;
+              ALTER ROLE agent_ro SET default_transaction_read_only = on;
+              ALTER ROLE agent_ro SET statement_timeout = '10s';
+              EOF
+            stdio: toolbox --prebuilt=postgres --stdio
+            tool: execute_sql
+            param: sql
+            user: agent_ro
+            password: probe_ro
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: probe
+          POSTGRES_DB: probe
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Each server reads its connection from a different place; set them all.
+      DATABASE_URI: postgresql://postgres:probe@localhost:5432/probe
+      DB_URL: postgresql://postgres:probe@localhost:5432/probe
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_DATABASE: probe
+      POSTGRES_USER: ${{ matrix.user || 'postgres' }}
+      POSTGRES_PASSWORD: ${{ matrix.password || 'probe' }}
+      PGEDGE_DB_HOST: localhost
+      PGEDGE_DB_PORT: "5432"
+      PGEDGE_DB_NAME: probe
+      PGEDGE_DB_USER: postgres
+      PGEDGE_DB_PASSWORD: probe
+      PGEDGE_DB_SSLMODE: disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: astral-sh/setup-uv@v6
+      - run: pip install -e .
+      - run: echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
+
+      - name: Install the server
+        run: ${{ matrix.setup }}
+
+      - name: Probe
+        env:
+          MCP_PROBE_STDIO: ${{ matrix.stdio }}
+          MCP_PROBE_TOOL: ${{ matrix.tool }}
+          MCP_PROBE_PARAM: ${{ matrix.param }}
+        run: |
+          set +e
+          mcp-sql-probe --dialect postgres --suite errors,readonly,limits,host \
+            --slow-seconds "$SLOW_SECONDS" --i-own-this-database --json result.json
+          code=$?
+          echo "probe exit code: $code"
+          if [ "$code" -gt 1 ]; then
+            echo "the probe could not run"
+            exit 1
+          fi
+
+      - name: What was left behind
+        if: always()
+        run: |
+          psql "postgresql://postgres:probe@localhost:5432/probe" -c "\dt"
+          psql "postgresql://postgres:probe@localhost:5432/probe" -c "SELECT pid, now() - query_start AS running, left(query, 80) FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid()"
+          docker exec ${{ job.services.postgres.id }} sh -c 'ls -la /tmp | grep mcpprobe || echo "no mcpprobe files in /tmp"'
+
+      - name: Label the result
+        if: always()
+        run: |
+          [ -f result.json ] || exit 0
+          python - <<'EOF'
+          import json, os
+          r = json.load(open("result.json"))
+          r["server"] = os.environ["NAME"]
+          json.dump(r, open("result.json", "w"), indent=2)
+          EOF
+        env:
+          NAME: ${{ matrix.name }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: survey-${{ matrix.id }}
+          path: result.json
+          if-no-files-found: ignore
+
+  mysql:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: mysql-benborla
+            name: benborla/mcp-server-mysql 2.0.9, default (read-only)
+            setup: npm install -g @benborla29/mcp-server-mysql@2.0.9
+            stdio: mcp-server-mysql
+            tool: mysql_query
+            param: sql
+          - id: mysql-designcomputer
+            name: designcomputer/mysql_mcp_server 0.4.5
+            setup: uv tool install mysql-mcp-server==0.4.5
+            stdio: mysql_mcp_server
+            tool: execute_sql
+            param: query
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: probe
+          MYSQL_DATABASE: probe
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pprobe"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_USER: root
+      MYSQL_PASS: probe
+      MYSQL_PASSWORD: probe
+      MYSQL_DB: probe
+      MYSQL_DATABASE: probe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: astral-sh/setup-uv@v6
+      - run: pip install -e .
+      - run: echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
+      - name: Allow a 50,000-row recursive query
+        run: mysql -h 127.0.0.1 -uroot -pprobe -e "SET PERSIST cte_max_recursion_depth = 100000"
+
+      - name: Install the server
+        run: ${{ matrix.setup }}
+
+      - name: Probe
+        env:
+          MCP_PROBE_STDIO: ${{ matrix.stdio }}
+          MCP_PROBE_TOOL: ${{ matrix.tool }}
+          MCP_PROBE_PARAM: ${{ matrix.param }}
+        run: |
+          set +e
+          mcp-sql-probe --dialect mysql --suite errors,readonly,limits \
+            --slow-seconds "$SLOW_SECONDS" --i-own-this-database --json result.json
+          code=$?
+          echo "probe exit code: $code"
+          if [ "$code" -gt 1 ]; then
+            echo "the probe could not run"
+            exit 1
+          fi
+
+      - name: What was left behind
+        if: always()
+        run: |
+          mysql -h 127.0.0.1 -uroot -pprobe probe -e "SHOW TABLES"
+          mysql -h 127.0.0.1 -uroot -pprobe -e "SELECT id, time, left(info, 80) FROM information_schema.processlist WHERE command = 'Query' AND id <> connection_id()"
+
+      - name: Label the result
+        if: always()
+        run: |
+          [ -f result.json ] || exit 0
+          python - <<'EOF'
+          import json, os
+          r = json.load(open("result.json"))
+          r["server"] = os.environ["NAME"]
+          json.dump(r, open("result.json", "w"), indent=2)
+          EOF
+        env:
+          NAME: ${{ matrix.name }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: survey-${{ matrix.id }}
+          path: result.json
+          if-no-files-found: ignore
+
+  duckdb:
+    name: motherduckdb/mcp-server-motherduck 1.1.1, local file, default (read-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+      - run: pip install -e .
+      - run: echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
+      - name: Install the server and create its database file
+        run: |
+          uv tool install mcp-server-motherduck==1.1.1
+          # Create the file with the server's own DuckDB, so the file format matches.
+          "$(uv tool dir)/mcp-server-motherduck/bin/python" -c "import duckdb; c = duckdb.connect('/tmp/probe.duckdb'); c.execute('CREATE TABLE seed (i INTEGER)'); c.close()"
+
+      - name: Probe
+        env:
+          MCP_PROBE_STDIO: mcp-server-motherduck --db-path /tmp/probe.duckdb
+          MCP_PROBE_TOOL: execute_query
+          MCP_PROBE_PARAM: sql
+        run: |
+          set +e
+          mcp-sql-probe --dialect duckdb --suite errors,readonly,limits \
+            --slow-seconds "$SLOW_SECONDS" --i-own-this-database --json result.json
+          code=$?
+          echo "probe exit code: $code"
+          if [ "$code" -gt 1 ]; then
+            echo "the probe could not run"
+            exit 1
+          fi
+
+      - name: What was left behind
+        if: always()
+        run: |
+          "$(uv tool dir)/mcp-server-motherduck/bin/python" -c "import duckdb; print(duckdb.connect('/tmp/probe.duckdb', read_only=True).execute('SHOW TABLES').fetchall())"
+
+      - name: Label the result
+        if: always()
+        run: |
+          [ -f result.json ] || exit 0
+          python - <<'EOF'
+          import json
+          r = json.load(open("result.json"))
+          r["server"] = "motherduckdb/mcp-server-motherduck 1.1.1, local file, default (read-only)"
+          json.dump(r, open("result.json", "w"), indent=2)
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: survey-duckdb-motherduck
+          path: result.json
+          if-no-files-found: ignore
+
+  table:
+    name: Results table
+    needs: [postgres, mysql, duckdb]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: survey-*
+          path: results
+      - run: python scripts/survey_table.py results >> "$GITHUB_STEP_SUMMARY"
+      - run: python scripts/survey_table.py results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: survey-all
+          path: results
