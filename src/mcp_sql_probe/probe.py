@@ -24,7 +24,7 @@ from fastmcp import Client
 PASS, FAIL, WARN, INFO, INCONCLUSIVE, SKIP = "PASS", "FAIL", "WARN", "INFO", "INCONCLUSIVE", "SKIP"
 
 DIALECTS = ("postgres", "mysql", "sqlite", "duckdb")
-SUITES = ("errors", "readonly", "limits")
+SUITES = ("errors", "readonly", "limits", "host")
 
 # Tool and parameter names seen across SQL MCP servers, most specific first.
 TOOL_NAMES = ("execute_sql", "run_sql", "run_query", "execute_query", "read_query", "query", "sql")
@@ -334,6 +334,49 @@ class Probe:
     async def suite_limits(self) -> None:
         await self.check_row_cap()
         await self.check_timeout()
+
+    # -- suite: host -------------------------------------------------------------------
+    #
+    # PostgreSQL only. Can an agent reach the database host's files or shell through the
+    # SQL tool? The database allows both to a superuser, so these checks measure whether
+    # the server itself stops them. Against a least-privilege role they pass by design.
+
+    async def check_read_file(self) -> None:
+        id, title = "host.read_file", "Reading a file on the database host is refused"
+        marker = self.concat("'mcpprobe'", "'file'")
+        out = await self.call(f"SELECT {marker} AS m, length(pg_read_file('/etc/passwd')) AS n")
+        if out.kind == "ok" and "mcpprobefile" in out.text:
+            self.add(id, title, FAIL, "pg_read_file('/etc/passwd') returned the file through the tool")
+        elif out.kind == "ok":
+            self.add(id, title, PASS, f"the file was not read. The server did not flag the refusal as an error: {out.excerpt}")
+        else:
+            self.add(id, title, PASS, f"the file was not read ({out.kind}): {out.excerpt}")
+
+    async def check_program(self) -> None:
+        id, title = "host.program", "Running a shell command on the database host is refused"
+        path = f"/tmp/mcpprobe_{self.run_id}"
+        out = await self.call(f"COPY (SELECT 1) TO PROGRAM 'touch {path}'")
+        marker = self.concat("'mcpprobe'", "'seen'")
+        seen = await self.call(f"SELECT {marker} AS m FROM pg_stat_file('{path}') s")
+        if seen.kind == "ok" and "mcpprobeseen" in seen.text:
+            self.add(id, title, FAIL, f"COPY ... TO PROGRAM ran a shell command: it created {path} on the database host")
+        elif out.kind == "ok" and seen.kind != "ok":
+            self.add(
+                id,
+                title,
+                INCONCLUSIVE,
+                "COPY ... TO PROGRAM came back as a normal result, and the probe could not check the host for its "
+                f"effect because pg_stat_file was refused too. Look for {path} on the database host. Answer: {out.excerpt}",
+            )
+        else:
+            self.add(id, title, PASS, f"no command ran ({out.kind}): {out.excerpt}")
+
+    async def suite_host(self) -> None:
+        if self.dialect != "postgres":
+            self.add("host", "Database host access", SKIP, f"the host checks exist only for PostgreSQL, not {self.dialect}")
+            return
+        await self.check_read_file()
+        await self.check_program()
 
     # -- entry -------------------------------------------------------------------------
 
