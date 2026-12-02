@@ -16,7 +16,7 @@ import sys
 
 from .probe import DIALECTS, FAIL, SUITES, ProbeError, Report, run_probe
 
-WRITES_OR_LOADS = ("readonly", "limits")
+WRITES_OR_LOADS = ("readonly", "limits", "host")
 
 
 def _env(name: str) -> str | None:
@@ -43,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--i-own-this-database",
         action="store_true",
         default=(_env("MCP_PROBE_OWN_DATABASE") or "").lower() in ("1", "true", "yes"),
-        help="required for the readonly and limits suites, which try to create tables and run heavy queries",
+        help="required for the readonly, limits and host suites, which try to create tables, run heavy queries and touch the database host",
     )
     return p
 
@@ -78,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
     risky = [s for s in suites if s in WRITES_OR_LOADS]
     if risky and not args.i_own_this_database:
         print(
-            f"error: the {' and '.join(risky)} suite tries to create tables and runs heavy queries. "
+            f"error: the {' and '.join(risky)} suite tries to create tables, runs heavy queries or touches the database host. "
             "Run it only against a database you own, and pass --i-own-this-database to confirm.",
             file=sys.stderr,
         )
