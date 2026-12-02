@@ -18,7 +18,8 @@ permissions:
   contents: read
 
 env:
-  SLOW_SECONDS: "25"
+  # Longer than the 30 s defaults some servers document, so a default limit can show.
+  SLOW_SECONDS: "45"
 
 jobs:
   postgres:
@@ -29,9 +30,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # PyPI 0.3.0 cannot be installed today: it pins pglast==7.2.0, which is no
+          # longer on PyPI. main has a looser pin and 0.4.0 is pending, so use main.
           - id: postgres-mcp
-            name: crystaldba/postgres-mcp 0.3.0, restricted mode
-            setup: uv tool install postgres-mcp==0.3.0
+            name: crystaldba/postgres-mcp main@03c9b31 (30 Nov 2026), restricted mode
+            setup: uv tool install "git+https://github.com/crystaldba/postgres-mcp@03c9b31684c178dff0a4139811626411083cebf6"
             stdio: postgres-mcp --access-mode=restricted
           - id: dbhub
             name: bytebase/dbhub 2.1.0, readonly = true
