@@ -98,6 +98,18 @@ def test_unknown_tool_name_is_a_clear_error():
         probe(careful_server, ["errors"], tool="nope")
 
 
+def test_host_suite_is_skipped_outside_postgres():
+    got = status(probe(careful_server, ["host"]))
+    assert got["host"] == "SKIP"
+    assert "host.read_file" not in got
+
+
+def test_cli_refuses_host_suite_without_confirmation(capsys):
+    code = main(["--url", "http://127.0.0.1:1/mcp", "--suite", "host"])
+    assert code == 2
+    assert "--i-own-this-database" in capsys.readouterr().err
+
+
 def test_unknown_suite_is_a_clear_error():
     with pytest.raises(ProbeError, match="unknown suite"):
         probe(careful_server, ["everything"])
