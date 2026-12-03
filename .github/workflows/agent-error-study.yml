@@ -1,0 +1,78 @@
+# The "smoke" job needs no secrets: it runs the scripted mock to check the harness.
+# The "study" job calls the Claude API and costs money. It runs only when started by hand,
+# and needs a repository secret named ANTHROPIC_API_KEY.
+
+name: Agent error study
+
+on:
+  push:
+    paths: ["agent-error-study/**", ".github/workflows/agent-error-study.yml"]
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Comma-separated model IDs
+        default: claude-opus-5-5
+      reps:
+        description: Repetitions per task and condition
+        default: "1"
+      effort:
+        description: output_config.effort
+        default: medium
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-error-study
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python run.py --models mock --reps 2 --out mock.jsonl
+      - run: python analyze.py mock.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The mock must separate the conditions exactly
+        run: |
+          python - <<'EOF'
+          import json
+          rows = [json.loads(line) for line in open("mock.jsonl")]
+          assert len(rows) == 12 * 3 * 2, len(rows)
+          flagged = [r for r in rows if r["condition"] == "flagged"]
+          other = [r for r in rows if r["condition"] != "flagged"]
+          assert all(r["success"] for r in flagged), [r["task"] for r in flagged if not r["success"]]
+          assert not any(r["success"] for r in other), [r["task"] for r in other if r["success"]]
+          assert all(r["errors_seen"] >= 1 for r in rows)
+          print("harness ok")
+          EOF
+
+  study:
+    if: github.event_name == 'workflow_dispatch'
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: agent-error-study
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      MODELS: ${{ inputs.models }}
+      REPS: ${{ inputs.reps }}
+      EFFORT: ${{ inputs.effort }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install anthropic
+      - run: python run.py --models "$MODELS" --reps "$REPS" --effort "$EFFORT" --out results.jsonl
+      - run: python analyze.py results.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-error-study-results
+          path: agent-error-study/results.jsonl
