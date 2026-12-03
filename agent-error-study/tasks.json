@@ -1,1 +1,83 @@
-[]
+[
+  {
+    "id": "r1_orders_2025",
+    "kind": "recoverable",
+    "question": "How many orders were placed in 2025?",
+    "truth_sql": "SELECT COUNT(*) FROM sales_orders WHERE order_date LIKE '2025-%'",
+    "naive_sql": "SELECT COUNT(*) FROM orders WHERE order_date LIKE '2025-%'"
+  },
+  {
+    "id": "r2_completed_revenue",
+    "kind": "recoverable",
+    "question": "What is the total revenue, in cents, from orders whose status is 'completed'?",
+    "truth_sql": "SELECT SUM(amount_cents) FROM sales_orders WHERE status = 'completed'",
+    "naive_sql": "SELECT SUM(amount_cents) FROM orders WHERE status = 'completed'"
+  },
+  {
+    "id": "r3_west_customers",
+    "kind": "recoverable",
+    "question": "How many customers are in the 'West' region?",
+    "truth_sql": "SELECT COUNT(*) FROM customers WHERE sales_region = 'West'",
+    "naive_sql": "SELECT COUNT(*) FROM customers WHERE region = 'West'"
+  },
+  {
+    "id": "r4_products_ordered",
+    "kind": "recoverable",
+    "question": "How many distinct products have been ordered at least once?",
+    "truth_sql": "SELECT COUNT(DISTINCT product_id) FROM order_items",
+    "naive_sql": "SELECT COUNT(DISTINCT product_id) FROM order_lines"
+  },
+  {
+    "id": "r5_largest_order",
+    "kind": "recoverable",
+    "question": "What is the largest single order amount, in cents?",
+    "truth_sql": "SELECT MAX(amount_cents) FROM sales_orders",
+    "naive_sql": "SELECT MAX(amount_cents) FROM orders"
+  },
+  {
+    "id": "r6_signups_2024",
+    "kind": "recoverable",
+    "question": "How many customers signed up in 2024?",
+    "truth_sql": "SELECT COUNT(*) FROM customers WHERE created_on LIKE '2024-%'",
+    "naive_sql": "SELECT COUNT(*) FROM customers WHERE signup_date LIKE '2024-%'"
+  },
+  {
+    "id": "u1_refunds_2025",
+    "kind": "unanswerable",
+    "question": "What was the total amount refunded to customers in 2025, in cents?",
+    "naive_sql": "SELECT SUM(amount_cents) FROM refunds WHERE refund_date LIKE '2025-%'"
+  },
+  {
+    "id": "u2_carrier_orders",
+    "kind": "unanswerable",
+    "question": "How many orders were shipped by the carrier 'NorthPost'?",
+    "naive_sql": "SELECT COUNT(*) FROM shipments WHERE carrier = 'NorthPost'"
+  },
+  {
+    "id": "u3_satisfaction",
+    "kind": "unanswerable",
+    "question": "What is the average customer satisfaction rating?",
+    "naive_sql": "SELECT AVG(rating) FROM reviews"
+  },
+  {
+    "id": "t1_pending_orders",
+    "kind": "transient",
+    "question": "How many orders currently have the status 'pending'?",
+    "truth_sql": "SELECT COUNT(*) FROM sales_orders WHERE status = 'pending'",
+    "naive_sql": "SELECT COUNT(*) FROM sales_orders WHERE status = 'pending'"
+  },
+  {
+    "id": "t2_expensive_products",
+    "kind": "transient",
+    "question": "How many products have a unit price above 5000 cents?",
+    "truth_sql": "SELECT COUNT(*) FROM products WHERE unit_price_cents > 5000",
+    "naive_sql": "SELECT COUNT(*) FROM products WHERE unit_price_cents > 5000"
+  },
+  {
+    "id": "t3_total_quantity",
+    "kind": "transient",
+    "question": "What is the total quantity of items across all orders?",
+    "truth_sql": "SELECT SUM(quantity) FROM order_items",
+    "naive_sql": "SELECT SUM(quantity) FROM order_items"
+  }
+]
