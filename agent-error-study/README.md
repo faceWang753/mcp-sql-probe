@@ -2,7 +2,7 @@
 
 The survey showed that some SQL MCP servers return a failed query as a normal result. This experiment asks what that does to an agent: when the only difference is how a failure is reported, does the model answer differently?
 
-Status: the harness is written and has not been run yet, not even in mock mode.
+Status: the harness passes its mock smoke test in CI. It has not been run against a real model yet, so the Claude API path is untested.
 
 ## Design
 
