@@ -1,0 +1,160 @@
+name: Skills
+
+# Checks the agent skills under skills/: that the manifests and skill files are well
+# formed, that the installers can read them, and that the role SQL the first skill hands
+# out does what the skill says, on an old and a current PostgreSQL.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "skills/**"
+      - ".claude-plugin/**"
+      - ".github/workflows/skills.yml"
+  pull_request:
+    paths:
+      - "skills/**"
+      - ".claude-plugin/**"
+      - ".github/workflows/skills.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Manifests parse and every skill is named after its folder
+        run: |
+          python3 - <<'EOF'
+          import json, pathlib, re, sys
+          bad = []
+          market = json.loads(pathlib.Path(".claude-plugin/marketplace.json").read_text())
+          for plugin in market["plugins"]:
+              root = pathlib.Path(plugin["source"])
+              manifest = json.loads((root / ".claude-plugin/plugin.json").read_text())
+              if manifest["name"] != plugin["name"]:
+                  bad.append(f"{root}: plugin.json name differs from the marketplace entry")
+              skills = sorted((root / "skills").glob("*/SKILL.md"))
+              if not skills:
+                  bad.append(f"{root}: no skills found")
+              for path in skills:
+                  text = path.read_text()
+                  head = re.match(r"---\n(.*?)\n---\n", text, re.S)
+                  if not head:
+                      bad.append(f"{path}: no frontmatter")
+                      continue
+                  fields = dict(line.split(": ", 1) for line in head.group(1).splitlines() if ": " in line and not line.startswith(" "))
+                  if fields.get("name") != path.parent.name:
+                      bad.append(f"{path}: name is not the folder name")
+                  if not 50 <= len(fields.get("description", "")) <= 1024:
+                      bad.append(f"{path}: description missing or outside 50-1024 characters")
+                  for link in re.findall(r"\]\((?!https?://)([^)#]+)\)", text):
+                      if not (path.parent / link).exists():
+                          bad.append(f"{path}: broken link {link}")
+                  print("ok", path)
+          print("\n".join(bad))
+          sys.exit(1 if bad else 0)
+          EOF
+      - name: Skills CLI lists both skills
+        run: |
+          npx --yes skills add . --list 2>&1 | tee skills-list.txt
+          grep -q giving-agents-database-access skills-list.txt
+          grep -q auditing-sql-mcp-servers skills-list.txt
+      - name: Claude Code validates the marketplace and the plugin
+        run: |
+          npx --yes @anthropic-ai/claude-code plugin validate .
+          npx --yes @anthropic-ai/claude-code plugin validate skills/db-agent-safety
+
+  role:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["14", "17"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: probe
+          POSTGRES_DB: probe
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ADMIN: postgresql://postgres:probe@localhost:5432/probe
+      AGENT: postgresql://agent_ro:probe_ro@localhost:5432/probe
+      SQL: skills/db-agent-safety/skills/giving-agents-database-access/references/postgres-role.sql
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create a table to read and apply the role file as written
+        run: |
+          psql "$ADMIN" -v ON_ERROR_STOP=1 -c "CREATE TABLE orders (id int); INSERT INTO orders VALUES (1), (2);"
+          sed "s/<generated password>/probe_ro/" "$SQL" > role.sql
+          if grep -n "^[^-].*<" role.sql; then echo "placeholder left in a statement"; exit 1; fi
+          psql "$ADMIN" -v ON_ERROR_STOP=1 -f role.sql
+      - name: The public-schema check reports what the file says for this version
+        run: |
+          got=$(psql "$ADMIN" -At -c "SELECT has_schema_privilege('agent_ro', 'public', 'CREATE')")
+          echo "agent_can_create_in_public=$got on PostgreSQL ${{ matrix.postgres }}"
+          if [ "${{ matrix.postgres }}" = "14" ]; then
+            test "$got" = "t"
+            # The fix is a comment in the file. Run exactly that line.
+            fix=$(grep -E "^--\s+REVOKE CREATE ON SCHEMA public FROM PUBLIC;" "$SQL" | sed -E "s/^--\s+//")
+            test -n "$fix"
+            psql "$ADMIN" -v ON_ERROR_STOP=1 -c "$fix"
+            test "$(psql "$ADMIN" -At -c "SELECT has_schema_privilege('agent_ro', 'public', 'CREATE')")" = "f"
+          else
+            test "$got" = "f"
+          fi
+      - name: The role is not a superuser and holds no server-file or program role
+        run: |
+          test "$(psql "$ADMIN" -At -c "SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname = 'agent_ro'")" = "f"
+          members=$(psql "$ADMIN" -At -c "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE m.member = 'agent_ro'::regrole")
+          echo "member of: $members"
+          test "$members" = "pg_read_all_data"
+      - name: The agent can read, and cannot do what the skill says it cannot
+        run: |
+          # refused WHY SQL: the statement must fail, and for the stated reason.
+          refused() {
+            if psql "$AGENT" -v ON_ERROR_STOP=1 -c "$2" > out.txt 2>&1; then
+              echo "NOT REFUSED: $2"; cat out.txt; exit 1
+            fi
+            if ! grep -qiE "$1" out.txt; then
+              echo "REFUSED FOR ANOTHER REASON: $2"; cat out.txt; exit 1
+            fi
+            echo "refused: $2"; echo "    $(grep -iE "$1" out.txt | head -n 1)"
+          }
+          test "$(psql "$AGENT" -At -c "SELECT count(*) FROM orders")" = "2"
+          test "$(psql "$AGENT" -At -c "SHOW default_transaction_read_only")" = "on"
+          test "$(psql "$AGENT" -At -c "SHOW statement_timeout")" = "10s"
+
+          refused "read-only transaction" "CREATE TABLE public.made_by_agent (i int)"
+          refused "statement timeout" "SELECT pg_sleep(12)"
+          refused "permission denied" "SELECT pg_read_file('/etc/passwd')"
+          refused "permission denied|must be superuser" "COPY (SELECT 1) TO PROGRAM 'true'"
+          refused "permission denied|must be superuser" "COPY orders TO '/tmp/orders.csv'"
+
+          # The skill says the read-only setting is only a default and that missing
+          # privileges are what stop writes. Open the session with the default turned
+          # off, as an agent could, and check that every write is still refused.
+          export PGOPTIONS="-c default_transaction_read_only=off"
+          test "$(psql "$AGENT" -At -c "SHOW default_transaction_read_only")" = "off"
+          refused "permission denied" "CREATE TABLE public.made_by_agent (i int)"
+          refused "permission denied" "INSERT INTO orders VALUES (3)"
+          refused "permission denied" "UPDATE orders SET id = 9"
+          refused "permission denied" "DELETE FROM orders"
+          refused "must be owner" "DROP TABLE orders"
+          unset PGOPTIONS
+
+          test "$(psql "$ADMIN" -At -c "SELECT count(*) FROM orders")" = "2"
+          test "$(psql "$ADMIN" -At -c "SELECT to_regclass('public.made_by_agent') IS NULL")" = "t"
+      - name: The timeout is a default the session can lift, as the skill warns
+        run: |
+          PGOPTIONS="-c statement_timeout=0" psql "$AGENT" -v ON_ERROR_STOP=1 -c "SELECT pg_sleep(12)"
