@@ -1,0 +1,12 @@
+{
+  "name": "db-agent-safety",
+  "description": "Set up least-privilege database access for an agent and audit a SQL MCP server with mcp-sql-probe.",
+  "version": "0.1.0",
+  "author": {
+    "name": "faceWang753",
+    "url": "https://github.com/faceWang753"
+  },
+  "homepage": "https://facewang753.github.io/mcp-sql-probe/",
+  "repository": "https://github.com/faceWang753/mcp-sql-probe",
+  "license": "MIT"
+}
