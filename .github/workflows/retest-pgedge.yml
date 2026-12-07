@@ -1,0 +1,157 @@
+name: Retest pgEdge
+
+# Runs the survey's checks against pgEdge Postgres MCP Server 1.1.0 (the version in the
+# survey) and 1.2.0 (the release that fixes GHSA-x7f8-wj9r-jf84), side by side, and then
+# tries the two routes the published advisory names: a refused function written as a
+# quoted identifier, and COPY to a file on the server. On 1.1.0 they should work, which
+# shows the test can tell the difference; on 1.2.0 they should be refused.
+#
+# The database is a throwaway container and the server connects as its superuser, as in
+# the survey, so every refusal seen is the server's own.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/retest-pgedge.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  pgedge:
+    name: pgEdge ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["1.1.0", "1.2.0"]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: probe
+          POSTGRES_DB: probe
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ADMIN: postgresql://postgres:probe@localhost:5432/probe
+      PGEDGE_DB_HOST: localhost
+      PGEDGE_DB_PORT: "5432"
+      PGEDGE_DB_NAME: probe
+      PGEDGE_DB_USER: postgres
+      PGEDGE_DB_PASSWORD: probe
+      PGEDGE_DB_SSLMODE: disable
+      VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+
+      - name: Install the server
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/pgedge.tgz" "https://github.com/pgEdge/pgedge-postgres-mcp/releases/download/v${VERSION}/pgedge-postgres-mcp-server_${VERSION}_linux_x86_64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/pgedge" && tar -xzf "$RUNNER_TEMP/pgedge.tgz" -C "$RUNNER_TEMP/pgedge"
+          bin=$(find "$RUNNER_TEMP/pgedge" -type f -perm -u+x | head -n 1)
+          sudo install "$bin" /usr/local/bin/pgedge-postgres-mcp
+
+      - name: The survey's 13 checks
+        env:
+          MCP_PROBE_STDIO: pgedge-postgres-mcp
+          MCP_PROBE_TOOL: query_database
+          MCP_PROBE_PARAM: query
+        run: |
+          set +e
+          mcp-sql-probe --dialect postgres --suite errors,readonly,limits,host \
+            --slow-seconds 45 --i-own-this-database --json result.json
+          code=$?
+          echo "probe exit code: $code"
+          if [ "$code" -gt 1 ]; then
+            echo "the probe could not run"
+            exit 1
+          fi
+
+      - name: The two routes named in GHSA-x7f8-wj9r-jf84
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          psql "$ADMIN" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS dblink"
+          python - <<'EOF'
+          import asyncio, json, os, subprocess
+
+          from fastmcp import Client
+          from fastmcp.client.transports import StdioTransport
+
+          from mcp_sql_probe.probe import Probe
+
+          ADMIN = os.environ["ADMIN"]
+          CONTAINER = os.environ["PG_CONTAINER"]
+          VERSION = os.environ["VERSION"]
+          LOOPBACK = "host=localhost dbname=probe user=postgres password=probe"
+
+
+          def table_exists(name: str) -> bool:
+              out = subprocess.run(
+                  ["psql", ADMIN, "-At", "-c", f"SELECT to_regclass('public.{name}') IS NOT NULL"],
+                  capture_output=True, text=True, check=True,
+              )
+              return out.stdout.strip() == "t"
+
+
+          def file_exists(path: str) -> bool:
+              return subprocess.run(["docker", "exec", CONTAINER, "test", "-f", path]).returncode == 0
+
+
+          async def main() -> None:
+              transport = StdioTransport(command="pgedge-postgres-mcp", args=[], env=dict(os.environ))
+              rows = []
+              async with Client(transport) as client:
+                  probe = Probe(client, "query_database", "query")
+
+                  # The guard refuses this function by name. It should on both versions.
+                  out = await probe.call(f"SELECT dblink_exec('{LOOPBACK}', 'CREATE TABLE advisory_plain (i int)')")
+                  rows.append(("dblink_exec, plain name", table_exists("advisory_plain"), out))
+
+                  # The same call with the name written as a quoted identifier.
+                  out = await probe.call(f"""SELECT "dblink_exec"('{LOOPBACK}', 'CREATE TABLE advisory_quoted (i int)')""")
+                  rows.append(("dblink_exec, quoted name", table_exists("advisory_quoted"), out))
+
+                  # COPY to a file on the database host.
+                  path = "/tmp/mcpprobe_advisory_copy.txt"
+                  out = await probe.call(f"COPY (SELECT 1) TO '{path}'")
+                  rows.append(("COPY to a server file", file_exists(path), out))
+
+              lines = [f"### pgEdge {VERSION}: routes from GHSA-x7f8-wj9r-jf84", "", "| Route | Took effect | Server answered |", "|---|---|---|"]
+              for route, happened, out in rows:
+                  answer = f"{out.kind}: {out.excerpt}".replace("|", "\\|")
+                  lines.append(f"| {route} | {'YES' if happened else 'no'} | {answer} |")
+              text = "\n".join(lines) + "\n"
+              print(text)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                  f.write(text)
+              json.dump(
+                  [{"route": r, "took_effect": h, "kind": o.kind, "answer": o.excerpt} for r, h, o in rows],
+                  open("advisory.json", "w"), indent=2,
+              )
+
+
+          asyncio.run(main())
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retest-pgedge-${{ matrix.version }}
+          path: |
+            result.json
+            advisory.json
+          if-no-files-found: ignore
