@@ -71,6 +71,33 @@ The exit code is 1 if any check fails, 0 otherwise, and 2 if the probe could not
 
 Results are also written to the job summary.
 
+## Agent skills
+
+The repository also ships two skills, so a coding agent applies what the survey found
+instead of you having to remember it:
+
+| Skill | The agent uses it when |
+|---|---|
+| `giving-agents-database-access` | you are about to connect an agent or MCP server to a database. It proposes a least-privilege role, shows the SQL, and says what the role does not cover. |
+| `auditing-sql-mcp-servers` | you want a SQL MCP server checked. It runs `mcp-sql-probe`, explains each result and orders the fixes by harm. |
+
+Claude Code:
+
+```
+/plugin marketplace add faceWang753/mcp-sql-probe
+/plugin install db-agent-safety@mcp-sql-probe
+```
+
+Other agents that read `SKILL.md` (Cursor, Codex, Copilot and others), with the
+[Skills CLI](https://github.com/vercel-labs/skills):
+
+```bash
+npx skills add faceWang753/mcp-sql-probe
+```
+
+The role SQL in the first skill is the one the survey's control run used. The extra
+hardening lines in the same file are marked as not covered by that run.
+
 ## The checks
 
 | Suite | Check | Fails when |
