@@ -95,8 +95,11 @@ Other agents that read `SKILL.md` (Cursor, Codex, Copilot and others), with the
 npx skills add faceWang753/mcp-sql-probe
 ```
 
-The role SQL in the first skill is the one the survey's control run used. The extra
-hardening lines in the same file are marked as not covered by that run.
+The role SQL in the first skill is the one the survey's control run used. The
+[Skills](.github/workflows/skills.yml) workflow applies the whole file on PostgreSQL 14
+and 17. It checks that the role can read, that `pg_read_file` and `COPY ... TO PROGRAM`
+are refused, that writes are refused even with the read-only default switched off, and
+that both installers can read the skills.
 
 ## The checks
 
