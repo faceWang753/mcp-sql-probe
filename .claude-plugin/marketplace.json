@@ -1,0 +1,15 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "mcp-sql-probe",
+  "description": "Skills for connecting an AI agent to a SQL database without handing it more than it needs, and for checking that a SQL MCP server does what its read-only mode says.",
+  "owner": {
+    "name": "faceWang753"
+  },
+  "plugins": [
+    {
+      "name": "db-agent-safety",
+      "description": "Set up least-privilege database access for an agent and audit a SQL MCP server with mcp-sql-probe.",
+      "source": "./skills/db-agent-safety"
+    }
+  ]
+}
